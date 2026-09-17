@@ -54,7 +54,7 @@ const ctx = {
 const agent = {
   id: 'a1',
   status: 'idle',
-  session: { id: 's1', seq: 0, events: [] },
+  session: { id: 's1', seq: 0, events: [], snapshotEvents() { return this.events } },
   // bindAgent 挂 installModelSelection 需要 agent.ctx 提供"可订阅、返回
   // 解除函数"的最小面（0.3.6 Shift+Tab 推理等级）。
   ctx: { on: () => () => {} },
@@ -79,7 +79,9 @@ const SUMMARY = 'Summary of the entire conversation history up to this point.'
 const LONG_SUMMARY = '这是一个很长的压缩摘要，用来验证折叠后预览会被截断，不会把全文都显示在一行里。'.repeat(3)
 
 emit({ type: 'request/context', seq: 1, data: { contextWindow: 100000 } })
-emit({ type: 'request/header', seq: 2, data: { header: { system: SYSTEM } } })
+// rc.2 carries the rendered system prompt as a durable surface event
+// (`system/message`), not on the request header's `system` field.
+emit({ type: 'system/message', seq: 2, data: { message: { content: [{ type: 'text', text: SYSTEM }] } } })
 emit({ type: 'user/message', seq: 3, data: { source: { kind: 'user' }, content: [{ type: 'text', text: USER_TEXT }] } })
 emit({
   type: 'assistant/message',

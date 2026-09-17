@@ -17,7 +17,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { AgentSetup } from '@deepseek-ai/dsh-agent';
-import type { SessionId } from '@deepseek-ai/dsh-session';
+import type { Session, SessionId } from '@deepseek-ai/dsh-session';
 /** One roster entry, as returned by `agentPresets.list()`/`resolve()`. */
 export interface AgentPresetInfo {
     readonly id: string;
@@ -65,34 +65,16 @@ export interface PresetComposition {
  * @returns The header value + setup hook, or an empty composition.
  */
 export declare function composePreset(ctx: Context, requested?: string): Promise<PresetComposition>;
-/**
- * The preset a PERSISTED session actually runs, read from its log: the last
- * `agent-preset/selected` event wins over the creation header (a blank
- * session may have switched). undefined when the log records none (sessions
- * from before presets existed → the roster default applies at mount).
- *
- * @param ctx - The plugin context (persistence lookup).
- * @param sessionId - The persisted session to inspect.
- * @returns The running preset id, or undefined when unrecorded/unreadable.
- */
 export declare function resolvePersistedPreset(ctx: Context, sessionId: SessionId): Promise<string | undefined>;
 /**
  * The preset a LIVE session runs, resolved from its own log (last
  * `agent-preset/selected` wins over the header). Used for fork-style creates
  * (rewind/model switch) and for reading an already-live agent's composition.
  *
- * @param session - The live session (`header` + `events`).
+ * @param session - The live session (`header` + snapshot event log).
  * @returns The running preset id, or undefined when the log records none.
  */
-export declare function runningPresetOf(session: {
-    header: {
-        agentPreset?: string;
-    };
-    events: readonly {
-        type: string;
-        data: unknown;
-    }[];
-}): string | undefined;
+export declare function runningPresetOf(session: Session): string | undefined;
 /**
  * Read a service the way a joined agent sees it: through the preset scope
  * chain when a roster is mounted (preset realms hide e.g. `compaction` from

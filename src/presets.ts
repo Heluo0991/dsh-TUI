@@ -18,8 +18,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
-import { resolveSessionPreset } from '@deepseek-ai/dsh-agent-presets'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 
 /** One roster entry, as returned by `agentPresets.list()`/`resolve()`. */
 export interface AgentPresetInfo {
@@ -86,7 +85,7 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
   }
   return {
     agentPreset: resolvedId,
-    setup: async (agentCtx: Context) => {
+    setup: async (agentCtx: Context, _agent) => {
       await presets.mount(agentCtx, resolvedId)
     },
   }
@@ -102,22 +101,44 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
  * @param sessionId - The persisted session to inspect.
  * @returns The running preset id, or undefined when unrecorded/unreadable.
  */
+/**
+ * Fold a session log to the preset it runs under: the creation header's
+ * `agentPreset`, advanced by every `agent-preset/selected` event (last wins).
+ * Matches dsh-agent-presets' `agentPreset` session projection; folded locally
+ * so the read works on live sessions AND stored logs alike.
+ */
+function presetOfLog(
+  header: { agentPreset?: string | null },
+  events: readonly { type: string; data: unknown }[],
+): string | undefined {
+  let preset = header.agentPreset ?? undefined
+  for (const event of events) {
+    if (event.type !== 'agent-preset/selected') continue
+    const data = event.data as { agentPreset?: unknown } | undefined
+    if (typeof data?.agentPreset === 'string') preset = data.agentPreset
+  }
+  return preset
+}
+
 export async function resolvePersistedPreset(ctx: Context, sessionId: SessionId): Promise<string | undefined> {
   const persistence = ctx.get('sessionPersistence') as
     | {
-        load(id: SessionId): Promise<{
-          meta: { agentPreset?: string }
-          events: readonly { type: string; data: unknown }[]
+        open(id: SessionId, access: 'read'): Promise<{
+          header: SessionHeader
+          read(): Promise<{ events: readonly { type: string; data: unknown }[] }>
+          close(): Promise<void>
         }>
       }
     | undefined
   if (persistence === undefined) return undefined
   try {
-    const { meta, events } = await persistence.load(sessionId)
-    return resolveSessionPreset({
-      header: meta,
-      events,
-    } as Parameters<typeof resolveSessionPreset>[0])
+    const handle = await persistence.open(sessionId, 'read')
+    try {
+      const { events } = await handle.read()
+      return presetOfLog(handle.header, events)
+    } finally {
+      await handle.close()
+    }
   } catch {
     // A missing/corrupt artifact leaves resume itself to report the failure;
     // the preset lookup must not mask it with a second, misleading error.
@@ -130,14 +151,11 @@ export async function resolvePersistedPreset(ctx: Context, sessionId: SessionId)
  * `agent-preset/selected` wins over the header). Used for fork-style creates
  * (rewind/model switch) and for reading an already-live agent's composition.
  *
- * @param session - The live session (`header` + `events`).
+ * @param session - The live session (`header` + snapshot event log).
  * @returns The running preset id, or undefined when the log records none.
  */
-export function runningPresetOf(session: {
-  header: { agentPreset?: string }
-  events: readonly { type: string; data: unknown }[]
-}): string | undefined {
-  return resolveSessionPreset(session as Parameters<typeof resolveSessionPreset>[0])
+export function runningPresetOf(session: Session): string | undefined {
+  return presetOfLog(session.header, session.snapshotEvents())
 }
 
 /**

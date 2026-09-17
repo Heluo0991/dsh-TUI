@@ -11,6 +11,7 @@ import { createChildStderrReporter, installChildStderrGuard } from './childStder
 import { logForDebugging } from './utils/debug.js'
 import { QuestionStore } from './questions.js'
 import { ApprovalStore } from './approvals.js'
+import { startBridge } from './bridge.js'
 import { registerPackagedSkills } from './packaged-skills.js'
 import { readActivityFrames } from './activityPrefs.js'
 import { readModelPref } from './modelPrefs.js'
@@ -37,7 +38,11 @@ import { render, ThemeProvider, AlternateScreen } from './ui.js'
  * LLM adapter, and the tool plugins.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
-  if (!process.stdout.isTTY) {
+  // Bridge mode (`CUTE_DSH_TUI_FRONTEND=bridge`): the Rust `cdsh-tui`
+  // frontend owns the TTY and drives this plugin over piped stdio — the
+  // interactive-terminal check would reject exactly that wiring.
+  const bridgeMode = process.env.CUTE_DSH_TUI_FRONTEND === 'bridge'
+  if (!bridgeMode && !process.stdout.isTTY) {
     throw new Error('cute-dsh-tui requires an interactive terminal (stdout must be a TTY).')
   }
 
@@ -77,23 +82,21 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
 
   // DSH user-interaction seam: the model's ask_user_question tool parks on
-  // the userInteraction service until a UI provider answers. Mount the
-  // service when the composition doesn't (the official dsh-base
-  // user-interaction config row does; a bare plugin mount creates it on
-  // this context), expose the model-facing tool, and register this TUI's
-  // questionnaire as the provider. All three must be in place before the
-  // agent is resolved so the per-step tool assembly includes
-  // ask_user_question. Optional-service access goes through `ctx.get`, not
-  // the inject proxy.
-  const userQuestions = ctx.get('userQuestions') ?? new UserQuestionService(ctx)
+  // the userQuestions service until a UI answerer resolves the
+  // `user-questions/request` waterfall. Mount the service when the
+  // composition doesn't (the official dsh-base user-questions row does; a
+  // bare plugin mount creates it on this context) and expose the
+  // model-facing tool. Both must be in place before the agent is resolved
+  // so the per-step tool assembly includes ask_user_question; the answerer
+  // itself registers below, next to the approval answerer, once the channel
+  // exists to scope-filter requests. Optional-service access goes through
+  // `ctx.get`, not the inject proxy.
+  if (ctx.get('userQuestions') === undefined) new UserQuestionService(ctx)
   ctx.plugin(toolAskUser)
   const questionStore = new QuestionStore()
   // Packaged skills (/audit, /bug, …): contribute them through the host's
   // skill registry so they resolve with zero manual copying.
   registerPackagedSkills(ctx)
-  userQuestions.registerProvider({
-    ask: request => questionStore.ask(request),
-  })
   ctx.effect(() => () => questionStore.rejectAll())
 
   // Child-process stderr guard (issue #17): MCP servers spawned with an
@@ -180,11 +183,32 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return approvalStore.ask(request)
   })
   ctx.effect(() => () => approvalStore.cancelAll())
+  // Same answering seam for structured questions (`ask_user_question`):
+  // scope-filtered to the agent this TUI owns; other requests delegate.
+  ctx.on('user-questions/request', (request, next) => {
+    if (request.agent !== undefined && String(request.agent.id) !== channel.agentId) return next()
+    return questionStore.ask(request)
+  })
   // Attach the stderr reporter to the live channel and flush anything a
   // startup-spawned server produced while the channel didn't exist yet.
   notifyStderr = (text, options) => channel.notify(text, options)
   for (const [text, options] of stderrBacklog.splice(0)) {
     notifyStderr(text, options)
+  }
+
+  // Bridge mode: hand the channel/stores to the NDJSON server and stop —
+  // the Rust frontend owns the TTY, no Ink render ever mounts. Shutdown
+  // disposes the root context (bounded fallback inside) and exits.
+  if (bridgeMode) {
+    const stopBridge = startBridge(ctx, {
+      channel,
+      approvalStore,
+      questionStore,
+      version: installedTuiVersion() ?? '0.0.0',
+      exit: code => disposeRootAndExit(ctx, code),
+    })
+    ctx.effect(() => stopBridge)
+    return
   }
   // Single exit funnel: `/exit` and double Ctrl+C land here, and so does
   // the unmount triggered by a cordis context teardown — but the two must
@@ -511,7 +535,7 @@ async function resolveAgent(
         agent: resumed.agent,
         handle: resumed,
         agentPreset: composed.agentPreset,
-        route: resumeRoute ?? recordedModelRoute(resumed.agent.session.events),
+        route: resumeRoute ?? recordedModelRoute(resumed.agent.session.snapshotEvents()),
       }
     } catch (error) {
       // No artifact (first run / cleared storage) or persistence not

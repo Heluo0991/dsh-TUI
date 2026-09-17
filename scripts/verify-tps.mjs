@@ -52,6 +52,12 @@ function makeAgent(events = []) {
       id: 'tps-session',
       seq: events.at(-1)?.seq ?? 0,
       events,
+      snapshotEvents(start, end) {
+        return this.events.slice(start ?? 0, end)
+      },
+      eventAt(seq) {
+        return this.events[seq]
+      },
     },
     followup() {},
     steer() {},

@@ -390,6 +390,16 @@ export function setActiveThemeName(name: ThemeName): void {
 }
 
 /**
+ * The module-level active theme name. The bridge frontend mirrors theme
+ * state from this (and `getActiveTheme`) since it never mounts a
+ * ThemeProvider.
+ * @returns The active theme name (`'dark'` until one settles).
+ */
+export function getActiveThemeName(): ThemeName {
+  return activeThemeName
+}
+
+/**
  * Resolve the currently active theme for non-React rendering.
  * @returns The palette of the module-level active theme.
  */

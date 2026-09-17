@@ -10,7 +10,10 @@ import {
   type ContentBlock,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { SessionId, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset, type Session, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
+// Loads dsh-tool-todo's SessionEventMap augmentation (`todo/write`); the event
+// is log-only UI state projected by the todo panel. Type-only — no runtime dep.
+import type {} from '@deepseek-ai/dsh-tool-todo'
 import { renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instructions'
@@ -295,6 +298,8 @@ export interface Channel {
   readonly status: AgentStatus | 'starting' | 'disposed'
   readonly sessionTitle: string
   readonly agentId: string
+  /** The durable session the live agent is bound to (bridge event scoping/replay). */
+  readonly session: Session
   /** Resolved model id (from the plugin config). */
   readonly model: string
   /** Provider route of the live agent. */
@@ -493,6 +498,15 @@ export interface Channel {
   listSubagents(): Promise<string[]>
   /** Current non-group Cordis Loader entries, read-only. */
   listLoadedPlugins(): string[]
+  /** The producing tool's call-side render intent (dsh-tools `presentCall`),
+   *  for frontends that draw their own tool cards (the bridge frontend). */
+  presentCallView(name: string, rawArgs: string): ToolCallView | undefined
+  /** The settled result-side render intent (dsh-tools `presentResult`). */
+  presentResultView(
+    name: string,
+    rawArgs: string,
+    data: SessionEvent<'tool/result'>['data'],
+  ): ToolResultView | undefined
 }
 
 /** @internal */
@@ -548,6 +562,7 @@ export interface ChannelState {
   status: AgentStatus | 'starting' | 'disposed'
   sessionTitle: string
   agentId: string
+  session: Session
   model: string
   provider: string
   tokens: TokenUsage
@@ -663,6 +678,14 @@ export interface ChannelState {
   /** Subagent rows (CC's /agents). */
   listSubagents(): Promise<string[]>
   listLoadedPlugins(): string[]
+  /** Tool-call render intent (see the public Channel type). */
+  presentCallView(name: string, rawArgs: string): ToolCallView | undefined
+  /** Tool-result render intent (see the public Channel type). */
+  presentResultView(
+    name: string,
+    rawArgs: string,
+    data: SessionEvent<'tool/result'>['data'],
+  ): ToolResultView | undefined
 }
 
 const ARGS_PREVIEW_LIMIT = 160
@@ -843,32 +866,56 @@ function restoreToolResult(row: ChatRow, event: SessionEvent<'tool/result'>): vo
  * chunk (the fork boundary rewindTo derives from it). Parts join once —
  * no quadratic concat. Live events never go through this.
  */
+/** Structural view of a pre-rc.2 durable `assistant/chunk` event. Live
+ *  streams moved to the transient `agent/assistant-stream` publication, but
+ *  migrated legacy logs can still carry these, so replay stays tolerant. */
+interface LegacyChunkEvent {
+  seq: number
+  time: number
+  data: {
+    turn: number
+    step: number
+    chunk: StreamChunk
+  }
+}
+
+function legacyChunkOf(event: SessionEvent): LegacyChunkEvent | undefined {
+  if ((event as { type: string }).type !== 'assistant/chunk') return undefined
+  const data = event.data as unknown as { turn?: unknown; step?: unknown; chunk?: unknown } | undefined
+  if (data === undefined || data.chunk === undefined || data.chunk === null) return undefined
+  return event as unknown as LegacyChunkEvent
+}
+
 function coalesceReplayEvents(events: readonly SessionEvent[]): SessionEvent[] {
-  type ChunkEvent = Extract<SessionEvent, { type: 'assistant/chunk' }>
   const out: SessionEvent[] = []
-  let run: { event: ChunkEvent; type: string; parts: string[] } | null = null
+  let run: { event: SessionEvent; type: string; parts: string[] } | null = null
   const flush = (): void => {
     if (run === null) return
-    const chunk = run.event.data.chunk
-    out.push({
-      ...run.event,
-      data: { ...run.event.data, chunk: { ...chunk, text: run.parts.join('') } },
-    } as ChunkEvent)
+    const chunk = legacyChunkOf(run.event)?.data.chunk
+    out.push(
+      chunk === undefined
+        ? run.event
+        : ({
+            ...run.event,
+            data: { ...(run.event.data as object), chunk: { ...chunk, text: run.parts.join('') } },
+          } as unknown as SessionEvent),
+    )
     run = null
   }
   for (const event of events) {
+    const legacy = legacyChunkOf(event)
     if (
-      event.type === 'assistant/chunk' &&
-      (event.data.chunk.type === 'text-delta' || event.data.chunk.type === 'reasoning-delta')
+      legacy !== undefined &&
+      (legacy.data.chunk.type === 'text-delta' || legacy.data.chunk.type === 'reasoning-delta')
     ) {
-      if (run !== null && run.type === event.data.chunk.type) {
-        // oxlint-disable-next-line typescript/no-unnecessary-condition -- durable replay data may lack text
-        run.parts.push(event.data.chunk.text ?? '')
+      // Durable replay data may lack text on a malformed legacy row.
+      const text = (legacy.data.chunk as { text?: string }).text ?? ''
+      if (run !== null && run.type === legacy.data.chunk.type) {
+        run.parts.push(text)
         continue
       }
       flush()
-      // oxlint-disable-next-line typescript/no-unnecessary-condition -- durable replay data may lack text
-      run = { event, type: event.data.chunk.type, parts: [event.data.chunk.text ?? ''] }
+      run = { event, type: legacy.data.chunk.type, parts: [text] }
       continue
     }
     flush()
@@ -900,13 +947,14 @@ function shortenTitle(text: string): string {
  *  expires. Polling the session log is race-free here: fork reads the same
  *  append-only log. */
 async function waitForTurnEnd(
-  session: { seq: number; events: readonly SessionEvent[] },
+  session: Session,
   fromSeq: number,
   timeoutMs: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const last = session.events.at(-1)
+    // A full snapshot is reused until the next append, so polling stays cheap.
+    const last = session.snapshotEvents().at(-1)
     if (last !== undefined && last.type === 'turn/end' && last.seq >= fromSeq) {
       return true
     }
@@ -978,14 +1026,14 @@ export function createChannel(
   const permissionPresets = ctx.get('permissionPresets') as
     | {
       readonly names: readonly string[]
-      current(events: readonly SessionEvent[]): string
+      current(session: Session): string
       optionOf(name: string): { name: string; description?: string }
     }
     | undefined
   const permissionStateFor = (target: Agent): PermissionState | undefined => {
     if (permissionPresets === undefined) return undefined
     return {
-      current: permissionPresets.current(target.session.events),
+      current: permissionPresets.current(target.session),
       options: permissionPresets.names.map(id => {
         const option = permissionPresets.optionOf(id)
         return {
@@ -1186,15 +1234,10 @@ export function createChannel(
 
   /** A current, bounded view of the main agent for BTW prompt assembly. */
   const mainProgress = (): string => {
-    const tail = agent.session.events.slice(-24).map(event => {
+    const tail = agent.session.snapshotEvents().slice(-24).map(event => {
       if (event.type === 'tool/call') return `tool started: ${event.data.name} ${event.data.arguments.slice(0, 600)}`
       if (event.type === 'tool/result') return 'tool settled'
-      if (event.type === 'assistant/chunk') {
-        const chunk = event.data.chunk
-        return chunk.type === 'text-delta' || chunk.type === 'reasoning-delta'
-          ? `${chunk.type}: ${chunk.text.slice(0, 600)}`
-          : `assistant chunk: ${chunk.type}`
-      }
+      if (event.type === 'assistant/message') return 'assistant message settled'
       if (event.type === 'user/message') return 'main user message is in progress'
       return event.type
     })
@@ -1212,6 +1255,11 @@ export function createChannel(
     status: 'starting',
     sessionTitle: '',
     agentId: agent.id,
+    // The session object rides the live `agent` binding, not state: agent
+    // swaps (resume/new/model switch/fork) rebind it before emit().
+    get session() {
+      return agent.session
+    },
     model: options.model,
     provider: options.provider,
     tokens: { input: 0, output: 0 },
@@ -1284,7 +1332,7 @@ export function createChannel(
       // batch first, clearing the folded marks. The log is the authoritative
       // source, so restored rows match a fresh replay; live streaming rows
       // are never folded, so nothing here races a running turn.
-      const restored = foldBack(state.rows, agent.session.events, { call: presentCallView, result: presentResultView })
+      const restored = foldBack(state.rows, agent.session.snapshotEvents(), { call: presentCallView, result: presentResultView })
       if (restored > 0) state.emit()
       return restored
     },
@@ -1403,7 +1451,7 @@ export function createChannel(
       // hit OPEN_TURN. Rewind to just BEFORE the message's turn/start: the
       // conversation restarts at that point and the message itself comes
       // back into the input for re-editing (CC's rewind semantics).
-      const events = agent.session.events
+      const events = agent.session.snapshotEvents()
       let boundary = row.seq
       for (let i = row.seq; i >= 0; i--) {
         const event = events[i]
@@ -1424,7 +1472,7 @@ export function createChannel(
         if (boundary < 0) {
           throw new Error('cannot rewind to the very first message')
         }
-        seed = sessions.fork(agent.session, boundary).events
+        seed = agent.session.snapshotEvents(SessionLogOffset(0), SessionLogOffset(boundary + 1))
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         state.notify(t('rewind-to-point-failed', { error: message }), { color: 'error' })
@@ -1441,10 +1489,11 @@ export function createChannel(
         handle = await agents.create({
           sessionId: childId,
           seed,
+          inheritedEventCount: SessionLogOffset(seed.length),
           meta: {
             cwd: options.cwd,
             parentSession: agent.session.id,
-            seedLength: seed.length,
+            isSeeded: true,
             ...(rewindComposed.agentPreset === undefined
               ? {}
               : { agentPreset: rewindComposed.agentPreset }),
@@ -1576,7 +1625,7 @@ export function createChannel(
       // route it actually continues on — a complete cordis.yml pin, else the
       // route its own request/header records carry. A bare log (no turn ever
       // started) records none; keep the current display as best effort.
-      const resumedRoute = resumeRoute ?? recordedModelRoute(handle.agent.session.events)
+      const resumedRoute = resumeRoute ?? recordedModelRoute(handle.agent.session.snapshotEvents())
       if (resumedRoute !== undefined) {
         state.provider = resumedRoute.provider
         state.model = resumedRoute.model
@@ -1593,7 +1642,7 @@ export function createChannel(
         thinking: 0,
         tools: 0,
       }
-      for (const event of coalesceReplayEvents(handle.agent.session.events)) renderEvent(event)
+      for (const event of coalesceReplayEvents(handle.agent.session.snapshotEvents())) renderEvent(event)
       settleStreaming()
       // Rebind subscriptions to the resumed agent, then free the old one.
       const oldHandle = currentHandle
@@ -1754,15 +1803,9 @@ export function createChannel(
         })
         return false
       }
-      let seed: readonly SessionEvent[]
-      try {
-        // No boundary = fork the whole log (continue the conversation).
-        seed = sessions.fork(agent.session).events
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        state.notify(t('model-switch-fork-failed', { error: message }), { color: 'error' })
-        return false
-      }
+      // Continue the conversation: the seed is the whole current log; the
+      // create boundary validates it (contiguous, no open turn).
+      const seed = agent.session.snapshotEvents()
       const childId = SessionId(randomUUID())
       let handle: AgentHandle
       // The forked conversation keeps the session's own preset — only the
@@ -1772,10 +1815,11 @@ export function createChannel(
         handle = await agents.create({
           sessionId: childId,
           seed,
+          inheritedEventCount: SessionLogOffset(seed.length),
           meta: {
             cwd: options.cwd,
             parentSession: agent.session.id,
-            seedLength: seed.length,
+            isSeeded: true,
             ...(modelComposed.agentPreset === undefined
               ? {}
               : { agentPreset: modelComposed.agentPreset }),
@@ -1955,7 +1999,7 @@ export function createChannel(
       // Official rule (dsh-agent-presets): only a session that has produced
       // nothing may swap compositions — a started session's logged tool calls
       // would strand under a different tool set. Blank = no turn ever ran.
-      const blank = !agent.session.events.some(event => event.type === 'turn/start')
+      const blank = !agent.session.snapshotEvents().some(event => event.type === 'turn/start')
       if (!blank) {
         // Persist as the default for future sessions instead of failing.
         if (!writePresetPref(target.id)) {
@@ -2013,13 +2057,15 @@ export function createChannel(
         // fork seed is balanced. The scoped prompt context below gives the
         // child a fresh read-only view of that in-flight work.
         const boundary = state.working
-          ? [...agent.session.events].reverse().find(event => event.type === 'turn/end')?.seq
+          ? agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.seq
           : undefined
         if (state.working && boundary === undefined) {
           state.notify(t('btw-needs-main-turn'), { color: 'warning' })
           return undefined
         }
-        seed = sessions.fork(agent.session, boundary).events
+        seed = boundary === undefined
+          ? agent.session.snapshotEvents()
+          : agent.session.snapshotEvents(SessionLogOffset(0), SessionLogOffset(boundary + 1))
       } catch (error) {
         state.notify(t('btw-fork-failed', { error: error instanceof Error ? error.message : String(error) }), { color: 'error' })
         return undefined
@@ -2044,16 +2090,17 @@ export function createChannel(
         handle = await agents.create({
           sessionId: SessionId(id),
           seed,
+          inheritedEventCount: SessionLogOffset(seed.length),
           meta: {
             cwd: options.cwd,
             parentSession: agent.session.id,
-            seedLength: seed.length,
+            isSeeded: true,
             origin: 'subagent',
             ...(composed.agentPreset === undefined ? {} : { agentPreset: composed.agentPreset }),
           },
           agentOptions: { provider: state.provider, model: state.model },
-          setup: async agentCtx => {
-            if (composed.setup !== undefined) await composed.setup(agentCtx)
+          setup: async (agentCtx, childAgent) => {
+            if (composed.setup !== undefined) await composed.setup(agentCtx, childAgent)
             // This provider is recomputed for each BTW request, so the child
             // can inspect main-agent progress without mutating its log.
             agentCtx.systemPrompt.context({
@@ -2100,27 +2147,12 @@ export function createChannel(
         (content ?? []).map(block => block.type === 'text' ? block.text : '').join('').trim()
       const firstTextOfChild = (content: readonly ContentBlock[] | undefined): string =>
         (content ?? []).find(block => block.type === 'text')?.text.trim() ?? ''
-      const dispose = ctx.on('session/event', (session, event) => {
+      const disposeEvents = ctx.on('session/event', (session, event) => {
         if (session !== handle.agent.session) return
         if (event.type === 'user/message') {
           if (event.data.source.kind === 'user') {
             const text = firstTextOfChild(event.data.content)
             if (text) thread.rows.push({ id: nextId++, kind: 'user', text })
-          }
-        } else if (event.type === 'assistant/chunk') {
-          const chunk = event.data.chunk
-          if (chunk.type === 'text-delta' && chunk.text) {
-            if (streaming === undefined) {
-              streaming = { id: nextId++, kind: 'assistant', text: '', streaming: true }
-              thread.rows.push(streaming)
-            }
-            streaming.text += chunk.text
-          } else if (chunk.type === 'reasoning-delta' && chunk.text) {
-            if (reasoning === undefined) {
-              reasoning = { id: nextId++, kind: 'reasoning', text: '', streaming: true }
-              thread.rows.push(reasoning)
-            }
-            reasoning.text += chunk.text
           }
         } else if (event.type === 'assistant/message') {
           const text = textOfChild(event.data.message.content)
@@ -2180,6 +2212,30 @@ export function createChannel(
         }
         state.emitStream()
       })
+      // Live token deltas moved off the durable log in rc.2: assistant output
+      // streams through the transient `agent/assistant-stream` publication.
+      const disposeStream = ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+        if (subject !== handle.agent || frame.type !== 'chunk') return
+        const chunk = frame.chunk
+        if (chunk.type === 'text-delta' && chunk.text) {
+          if (streaming === undefined) {
+            streaming = { id: nextId++, kind: 'assistant', text: '', streaming: true }
+            thread.rows.push(streaming)
+          }
+          streaming.text += chunk.text
+        } else if (chunk.type === 'reasoning-delta' && chunk.text) {
+          if (reasoning === undefined) {
+            reasoning = { id: nextId++, kind: 'reasoning', text: '', streaming: true }
+            thread.rows.push(reasoning)
+          }
+          reasoning.text += chunk.text
+        }
+        state.emitStream()
+      })
+      const dispose = () => {
+        disposeEvents()
+        disposeStream()
+      }
       btwHandles.set(id, { handle, dispose })
       try {
         handle.agent.followup(createUserMessage({
@@ -2243,6 +2299,7 @@ export function createChannel(
         const execution = await commandService.execute(
           agent,
           `/permission ${presetId}`,
+          [],
           new AbortController().signal,
         )
         if (execution === undefined) {
@@ -2311,13 +2368,18 @@ export function createChannel(
       // entry per durable session log (headers carry cwd + createdAt).
       const persistence = ctx.get('sessionPersistence') as
         | {
-          list(signal?: AbortSignal): Promise<readonly SessionHeader[]>
-          load(id: SessionId): Promise<{ events: readonly SessionEvent[] }>
+          list(signal?: AbortSignal): Promise<readonly { header: SessionHeader }[]>
+          open(id: SessionId, access: 'read'): Promise<{
+            header: SessionHeader
+            read(offset?: number, length?: number): Promise<{ events: readonly SessionEvent[] }>
+            close(): Promise<void>
+          }>
         }
         | undefined
       if (!persistence) return []
       try {
-        const headers = await persistence.list()
+        const snapshots = await persistence.list()
+        const headers = snapshots.map(snapshot => snapshot.header)
         // Match Claude Code's workspace scoping: the picker lists sessions
         // created from this exact working directory only.
         const cwd = state.cwd.replace(/\/+$/, '')
@@ -2372,19 +2434,24 @@ export function createChannel(
         await Promise.all(
           records.slice(0, SESSION_TITLE_DEPTH).map(async (record) => {
             try {
-              const { events } = await persistence.load(SessionId(record.id))
-              const first = events.find(event => event.type === 'user/message')
-              if (first === undefined) {
+              const handle = await persistence.open(SessionId(record.id), 'read')
+              try {
+                const { events } = await handle.read()
+                const first = events.find(event => event.type === 'user/message')
+                if (first === undefined) {
                 // Launch artifact — a session with no user message holds no
                 // conversation to resume, so drop it from the picker (its
                 // createdAt-only updatedAt would otherwise pin it near the
                 // top forever, one per cute-dsh-tui launch).
-                empty.add(record.id)
-                return
+                  empty.add(record.id)
+                  return
+                }
+                const data = first.data as { content?: readonly ContentBlock[] }
+                const text = firstTextOf(data.content)
+                if (text.length > 0) record.title = shortenTitle(text)
+              } finally {
+                await handle.close()
               }
-              const data = first.data as { content?: readonly ContentBlock[] }
-              const text = firstTextOf(data.content)
-              if (text.length > 0) record.title = shortenTitle(text)
             } catch {
               // Keep the basename fallback.
             }
@@ -2444,6 +2511,7 @@ export function createChannel(
         const execution = await commandService.execute(
           agent,
           `/${name}${rawInput}`,
+          [],
           new AbortController().signal,
         )
         // `undefined` = not registered; a handler error surfaces as its
@@ -2508,7 +2576,7 @@ export function createChannel(
         t('export-dir', { cwd: state.cwd }),
         '',
       ]
-      for (const event of agent.session.events) {
+      for (const event of agent.session.snapshotEvents()) {
         switch (event.type) {
           case 'user/message': {
             if (event.data.source.kind !== 'user') break
@@ -2642,6 +2710,14 @@ export function createChannel(
       } catch {
         return []
       }
+    },
+    // Method bodies (not shorthand) so the lazily-declared closures below
+    // resolve at call time, past their TDZ.
+    presentCallView(name, rawArgs) {
+      return presentCallView(name, rawArgs)
+    },
+    presentResultView(name, rawArgs, data) {
+      return presentResultView(name, rawArgs, data)
     },
   }
 
@@ -2823,6 +2899,9 @@ ${output}
       outputChars: number
     }
     | undefined
+  /** The in-flight assistant-stream attempt's turn/step position (from its
+   *  `start` frame); chunk frames carry no seq — the durable settlement owns it. */
+  let streamAttempt: { turn: number; step: number } | undefined
   /** Tool cards by callId, so tool/result can settle the running card. */
   const toolCards = new Map<string, ChatRow>()
 
@@ -2925,6 +3004,45 @@ ${output}
     if (folded > 0) logForDebugging(`thinking: folded ${folded} reasoning row(s) at turn settle`)
   }
 
+  /**
+   * Fold one assistant stream delta into the live transcript rows and the
+   * decode-throughput tracker. Shared by the rc.2 `agent/assistant-stream`
+   * frame path (live) and replayed legacy `assistant/chunk` events.
+   */
+  const foldStreamChunk = (
+    chunk: StreamChunk,
+    seq: number | undefined,
+    time: number,
+    turn: number,
+    step: number,
+  ): void => {
+    if (chunk.type === 'text-delta') {
+      if (chunk.text) {
+        ensureStreaming(seq).text += chunk.text
+        state.responseChars += chunk.text.length
+      }
+    } else if (chunk.type === 'reasoning-delta') {
+      if (chunk.text) ensureReasoning(seq).text += chunk.text
+    }
+    const active = tpsStep
+    if (
+      active !== undefined &&
+      active.turn === turn &&
+      active.step === step &&
+      isTokenDelta(chunk)
+    ) {
+      active.firstTokenTime ??= time
+      active.outputChars += tokenDeltaChars(chunk)
+      const elapsedMs = Math.max(0, time - active.firstTokenTime)
+      if (elapsedMs > 500) {
+        const decodeMs = tpsTurnDecodeMs + elapsedMs
+        const outputTokens = tpsTurnDecodeTokens + Math.ceil(active.outputChars / 4)
+        state.tps = outputTokens / (decodeMs / 1000)
+      }
+    }
+    updateSpinnerMode()
+  }
+
   /** Recompute the spinner phase from live row/tool state. */
   const updateSpinnerMode = (): void => {
     if (state.activeToolCount > 0) {
@@ -2987,6 +3105,20 @@ ${output}
   }
 
   const renderEvent = (event: SessionEvent): void => {
+    // rc.2 removed durable `assistant/chunk` events (live deltas moved to the
+    // transient `agent/assistant-stream` publication), but migrated legacy
+    // logs can still carry them — fold them exactly as the old replay did.
+    const legacyChunk = legacyChunkOf(event)
+    if (legacyChunk !== undefined) {
+      foldStreamChunk(
+        legacyChunk.data.chunk,
+        event.seq,
+        event.time,
+        legacyChunk.data.turn,
+        legacyChunk.data.step,
+      )
+      return
+    }
     switch (event.type) {
       case 'user/message': {
         // Compaction checkpoint: `source = { kind: 'plugin', plugin:
@@ -3084,37 +3216,9 @@ ${output}
         }
         break
       }
-      case 'assistant/chunk': {
-        const chunk = event.data.chunk
-        if (chunk.type === 'text-delta') {
-          if (chunk.text) {
-            ensureStreaming(event.seq).text += chunk.text
-            state.responseChars += chunk.text.length
-          }
-        } else if (chunk.type === 'reasoning-delta') {
-          if (chunk.text) ensureReasoning(event.seq).text += chunk.text
-        }
-        const step = tpsStep
-        if (
-          step !== undefined &&
-          step.turn === event.data.turn &&
-          step.step === event.data.step &&
-          isTokenDelta(chunk)
-        ) {
-          step.firstTokenTime ??= event.time
-          step.outputChars += tokenDeltaChars(chunk)
-          const elapsedMs = Math.max(0, event.time - step.firstTokenTime)
-          if (elapsedMs > 500) {
-            const decodeMs = tpsTurnDecodeMs + elapsedMs
-            const outputTokens = tpsTurnDecodeTokens + Math.ceil(step.outputChars / 4)
-            state.tps = outputTokens / (decodeMs / 1000)
-          }
-        }
-        updateSpinnerMode()
-        break
-      }
       case 'assistant/message': {
         const row = ensureStreaming(event.seq)
+        row.seq = event.seq
         row.time = event.time
         const text = textOf(event.data.message.content)
         if (text) row.text = text
@@ -3337,15 +3441,18 @@ ${output}
       case 'request/header': {
         // Reasoning effort readout (status line): the header carries the
         // conversation's call config (provider/model/effort/sampling). The
-        // system prompt text seeds the context bar's system segment.
+        // system prompt itself is a durable `system/message` surface event.
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- durable session data may lack header config
         const effort = event.data.header.config?.reasoningEffort
         if (typeof effort === 'string') {
           state.reasoningEffort = effort
         }
-        if (typeof event.data.header.system === 'string') {
-          state.contextSegments.system = estimateTokens(event.data.header.system)
-        }
+        break
+      }
+      case 'system/message': {
+        // The rendered system prompt seeds the context bar's system segment;
+        // the last surface node's text is the model-visible estimate.
+        state.contextSegments.system = estimateTokens(textOf(event.data.message.content))
         break
       }
       case 'session/title':
@@ -3374,7 +3481,7 @@ ${output}
   }
 
   // Replay the durable transcript first, then follow live events.
-  for (const event of coalesceReplayEvents(agent.session.events)) renderEvent(event)
+  for (const event of coalesceReplayEvents(agent.session.snapshotEvents())) renderEvent(event)
   settleStreaming()
   // Attached to an idle agent: any replayed turn/start belongs to a previous
   // session run, so the spinner must not come up on boot.
@@ -3460,10 +3567,36 @@ ${output}
           return
         }
         renderEvent(event)
-        // Streaming deltas (one event per token) take the frame-aligned
-        // path; every other event keeps synchronous notification.
-        if (event.type === 'assistant/chunk') state.emitStream()
-        else state.emit()
+        // Live token deltas ride `agent/assistant-stream` (frame-aligned
+        // emitStream); durable events keep synchronous notification.
+        state.emit()
+      }),
+      // rc.2 streams assistant output through this transient publication —
+      // chunks fold into the same rows the committed assistant/message
+      // settles, so replay (message-only) and live (chunks + message) agree.
+      ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+        if (subject !== agent) return
+        switch (frame.type) {
+          case 'start':
+            streamAttempt = { turn: frame.turn, step: frame.step }
+            break
+          case 'chunk':
+            foldStreamChunk(
+              frame.chunk,
+              Number(agent.session.seq),
+              frame.time,
+              streamAttempt?.turn ?? -1,
+              streamAttempt?.step ?? -1,
+            )
+            break
+          case 'end':
+            // A committed attempt's durable message already settled the row
+            // via session/event; an abandoned one leaves nothing to settle.
+            if (frame.outcome.kind === 'abandoned') settleStreaming()
+            streamAttempt = undefined
+            break
+        }
+        state.emitStream()
       }),
     ]
   }

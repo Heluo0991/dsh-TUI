@@ -12,7 +12,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LAUNCHER_USAGE, applyLaunchEnvironment, parseLaunchArgs, resolveLaunchWorkspace } from './launch-options.js'
-import { bundledDshInvocation, profileDirectory, profileHasNativePty, runBundledPnpm } from './lib/types/profileManager.js'
+import { bundledDshInvocation, ensureProfile, profileDirectory, profileHasNativePty, runBundledPnpm } from './lib/types/profileManager.js'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const ownVersion = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version
@@ -75,6 +75,9 @@ if (probe.error || probe.status !== 0) {
 // self-contained while the local wrapper uses the same isolated profile.
 const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
 const profileDir = profileDirectory(dshHome, PROFILE)
+// Runs even when no pnpm mutation follows: steady-state launches still pick
+// up scaffold migrations (e.g. patchReload) from newer package versions.
+ensureProfile(profileDir)
 const installedPackageDir = join(profileDir, 'node_modules', '@heluo0991', 'cute-dsh-tui')
 const installedProfileVersion = (() => {
   if (!existsSync(installedPackageDir)) return undefined
@@ -150,11 +153,38 @@ if (!profileHasNativePty(profileDir)) {
   }
 }
 
+// Rust frontend (cdsh-tui): when a compiled binary ships beside the package
+// (or `CDSH_TUI_BIN` names one), the Rust process owns the TTY and spawns the
+// bundled runtime itself in bridge mode (CUTE_DSH_TUI_FRONTEND=bridge). The
+// bridge spec — not the profile name — is handed down through the env so the
+// Rust side stays launch-agnostic. `CUTE_DSH_TUI_FRONTEND=ink` forces the
+// legacy Ink path.
+const rustFrontendBin = (() => {
+  if (process.env.CUTE_DSH_TUI_FRONTEND === 'ink') return undefined
+  const override = process.env.CDSH_TUI_BIN
+  if (override !== undefined && existsSync(override)) return override
+  const exe = process.platform === 'win32' ? 'cdsh-tui.exe' : 'cdsh-tui'
+  for (const candidate of [
+    join(here, 'bin', exe),
+    join(here, 'rust', 'target', 'release', exe),
+    join(here, 'rust', 'target', 'debug', exe),
+  ]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+})()
+
 const launchInvocation = bundledDshInvocation(['--profile', PROFILE, ...launch.dshArgs])
-const child = spawn(launchInvocation.command, launchInvocation.args, {
-  stdio: 'inherit',
-  env: process.env,
-})
+const child = rustFrontendBin === undefined
+  ? spawn(launchInvocation.command, launchInvocation.args, { stdio: 'inherit', env: process.env })
+  : spawn(rustFrontendBin, [], {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        CDSH_BRIDGE_COMMAND: launchInvocation.command,
+        CDSH_BRIDGE_ARGS: JSON.stringify(launchInvocation.args),
+      },
+    })
 child.on('error', (error) => {
   console.error(`[cute-dsh-tui] launch failed: ${error.message}`)
   process.exit(1)

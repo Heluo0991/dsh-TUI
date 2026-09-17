@@ -25,7 +25,7 @@ type ProfileManifest = {
   name?: string
   private?: boolean
   dependencies?: Record<string, string>
-  dsh?: { profile?: { bundles?: string[] } }
+  dsh?: { profile?: { bundles?: string[]; patchReload?: 'live' | 'startup' } }
   pnpm?: {
     onlyBuiltDependencies?: string[]
     ignoredBuiltDependencies?: string[]
@@ -78,7 +78,11 @@ function defaultProfileManifest(profileDir: string): ProfileManifest {
       onlyBuiltDependencies: [NATIVE_PTY_PACKAGE],
       ignoredBuiltDependencies: IGNORED_BUILT_DEPENDENCIES,
     },
-    dsh: { profile: { bundles: [...DEFAULT_BUNDLES] } },
+    // `live` patch reload recursively watches the profile directory —
+    // node_modules included — which exhausts inotify budgets on Linux and can
+    // crash startup. Plugin management already restarts to apply changes, so
+    // startup-only loading loses nothing.
+    dsh: { profile: { bundles: [...DEFAULT_BUNDLES], patchReload: 'startup' } },
   }
 }
 
@@ -142,6 +146,12 @@ export function ensureProfile(profileDir: string): void {
         ...manifest.pnpm,
         ignoredBuiltDependencies: [...ignored],
       }
+    }
+    // Profiles created before this key existed fall back to DSH's `live`
+    // default; an explicit user choice of either value is left alone.
+    if (manifest.dsh?.profile?.patchReload === undefined) {
+      manifest.dsh = { ...manifest.dsh, profile: { ...manifest.dsh?.profile, patchReload: 'startup' } }
+      changed = true
     }
     if (changed) writeManifest(profileDir, manifest)
   }

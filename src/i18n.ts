@@ -224,6 +224,7 @@ const dict = {
   'btw-pane-hint': { zh: '已复制上下文 · 主会话不受影响 · Ctrl+B/Esc 返回 · Ctrl+C 停止 · Ctrl+O 详情', en: 'Forked context · main conversation is unchanged · Ctrl+B/Esc back · Ctrl+C stops · Ctrl+O details' },
   'btw-working': { zh: '旁路会话正在工作…', en: 'Working in side conversation…' },
   'btw-placeholder': { zh: '继续追问…', en: 'Ask a follow-up…' },
+  'prompt-placeholder': { zh: 'Ask DeepSeek to do anything', en: 'Ask DeepSeek to do anything' },
   'btw-background-started': { zh: 'BTW 已在后台启动；当前回合结束后自动打开，不会打断主对话', en: 'BTW started in the background; it will open after the current turn without interrupting the main conversation' },
 
   // ── design-system action labels ─────────────────────────────────────
@@ -294,7 +295,7 @@ const dict = {
   'effort-picker-title': { zh: '推理深度 · 第 2 步 / 共 2 步', en: 'Reasoning depth · step 2 of 2' },
 
   // ── components/LogoV2.tsx ───────────────────────────────────────────
-  'logo-tip-label': { zh: '提示: ', en: 'Tip: ' },
+  'logo-tip-label': { zh: 'Tip: ', en: 'Tip: ' },
   'permissions-root-hint': { zh: '当前文件系统策略以工作目录为根：{{cwd}}', en: 'Current filesystem policy is rooted at the working directory: {{cwd}}' },
   'permissions-path-hint': { zh: '模型工具相对路径均解析自该目录；跨目录访问由 fs-policy 拦截。', en: 'Relative paths of model tools resolve from this directory; cross-directory access is blocked by fs-policy.' },
   'update-unavailable': { zh: '当前运行方式不支持自动更新（需经 dsh --profile 启动），请在终端执行 dsh plugin --profile <name> update @heluo0991/cute-dsh-tui', en: 'Automatic update is unavailable in this launch mode (needs dsh --profile). Run dsh plugin --profile <name> update @heluo0991/cute-dsh-tui in a terminal.' },
@@ -331,6 +332,7 @@ const dict = {
   'resume-unavailable': { zh: '恢复不可用——未加载 agents 服务', en: 'Resume unavailable — agents service not loaded' },
   'new-session-running': { zh: '回合运行中无法开始新会话', en: 'Cannot start a new session while a turn is running' },
   'new-session-unavailable': { zh: '新会话不可用——未加载 agents 服务', en: 'New session unavailable — agents service not loaded' },
+  'model-picker-none': { zh: '没有可切换的模型', en: 'No models to switch to' },
   'model-switch-running': { zh: '回合运行中无法切换模型', en: 'Cannot switch models while a turn is running' },
   'model-switch-unavailable': { zh: '模型切换不可用——未加载会话服务', en: 'Model switch unavailable — session services not loaded' },
   'reasoning-pref-failed': { zh: '推理深度已切换，但偏好写入失败（重启后不保留）', en: 'Reasoning depth changed, but the preference could not be saved' },
@@ -358,10 +360,10 @@ const dict = {
   'compaction-failed': { zh: '压缩失败 · {{error}}', en: 'Compaction failed · {{error}}' },
 
   // ── components/LogoV2.tsx ───────────────────────────────────────────
-  'logo-tagline': { zh: '探索未至之境！', en: 'Explore the uncharted!' },
-  'logo-tip-model': { zh: '切换模型', en: 'switch model' },
-  'logo-tip-help': { zh: '查看命令', en: 'view commands' },
-  'logo-tip-tab': { zh: '自动补全', en: 'autocomplete' },
+  'logo-tagline': { zh: 'Explore the uncharted!', en: 'Explore the uncharted!' },
+  'logo-tip-model': { zh: 'to switch model', en: 'to switch model' },
+  'logo-tip-help': { zh: 'for commands', en: 'for commands' },
+  'logo-tip-tab': { zh: 'to autocomplete', en: 'to autocomplete' },
 
   // ── components/PromptInput.tsx ──────────────────────────────────────
   'input-sent-after-turn': { zh: '已发送，当前回合结束后处理', en: 'Sent, processed after the current turn' },
@@ -473,6 +475,16 @@ const dict = {
 
 export type I18nKey = keyof typeof dict
 export type I18nParams = Record<string, string | number>
+
+/**
+ * The full dictionary for every shipped language. The bridge frontend
+ * receives this table in its bootstrap payload so `/lang` hot-swaps are
+ * purely client-side (no dictionary round-trip per switch).
+ * @returns The `{key: {zh, en}}` table; callers must not mutate it.
+ */
+export function dictionary(): Record<I18nKey, { zh: string; en: string }> {
+  return dict
+}
 
 /** The active language, module-level so non-React modules (channel.ts,
  *  loaded-context.ts) resolve strings without a context. Defaults to `zh`

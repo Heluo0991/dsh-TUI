@@ -1,4 +1,4 @@
-# cute-dsh-tui interactive front door over the agent-spine bundle.
+# cute-dsh-tui interactive front door over an explicit rc.2 agent kernel.
 # Run with: dsh --config cordis.yml (或 npm 安装后走 dsh plugin 机制)
 # Requires DEEPSEEK_API_KEY; a terminal TTY is mandatory.
 
@@ -27,9 +27,8 @@
     sessionId: !!js process.env.CUTE_DSH_TUI_RESUME_SESSION ?? undefined
 
 # The DeepSeek adapter. Shipped default: full thinking at max effort.
-# rc.6 schema key is `apiKeyEnv` (a credential-ref env var NAME, default
-# DEEPSEEK_API_KEY), not `apiKey`; the old snapshot's `apiKey` key is
-# dropped by the loader and would never take effect.
+# `apiKeyEnv` names a credential-ref env var (default DEEPSEEK_API_KEY), not
+# the key itself; `reasoningEffort` accepts off/low/high/max.
 - id: llm-deepseek
   name: '@deepseek-ai/dsh-llm-deepseek'
   config:
@@ -103,22 +102,106 @@
     backgroundMode: continuable
     maxDepth: 1
 
-- id: agent-spine
-  name: '@deepseek-ai/dsh-agent-spine-demo'
+# ── agent kernel (explicit rows since dsh-agent-spine-demo was removed in rc.2;
+#    this mirrors the kernel rows dsh-base/sdk-minimal mount) ──────────────
+- id: timer
+  name: '@deepseek-ai/cordis-plugin-timer'
+
+- id: llm
+  name: '@deepseek-ai/dsh-llm'
+
+- id: session
+  name: '@deepseek-ai/dsh-session'
+
+- id: session-title
+  name: '@deepseek-ai/dsh-session-title'
+
+- id: session-title-llm
+  name: '@deepseek-ai/dsh-session-title-first-prompt-llm'
+
+# The deployment persona rides the rc.2 prefix key (the old `persona` slot is
+# gone); a preset's own `deployment:persona-prefix` section shadows this for
+# preset-joined agents.
+- id: system-prompt
+  name: '@deepseek-ai/dsh-system-prompt'
   config:
-    persona: !!js process.env.CUTE_DSH_TUI_PERSONA ?? 'You are a coding agent.'
-    # Workspace context (AGENTS.md injection) at the standard 64KB cap;
-    # task tools stay at their DSH defaults (on).
-    workspaceContext:
-      maxBytes: 65536
-    # Skills on: the spine mounts the local skill provider (discovers
-    # SKILL.md catalogs under ~/.dsh, ~/.agents and project roots) plus the
-    # model-facing skill catalog/load tools.
-    skills:
-      enabled: true
-    # Persisted goal stack: mounts the goal domain service + the model-facing
-    # goal tool; /goal (command-goal below) needs the service present.
-    goals: {}
+    personaPrefix: !!js process.env.CUTE_DSH_TUI_PERSONA ?? 'You are a coding agent.'
+
+- id: tools
+  name: '@deepseek-ai/dsh-tools'
+
+- id: agent
+  name: '@deepseek-ai/dsh-agent'
+
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+
+# The TUI creates/resumes its agent at runtime; no declarative agents.
+- id: agent-loop
+  name: '@deepseek-ai/dsh-agent-loop'
+  config:
+    agents: []
+
+- id: llm-retry
+  name: '@deepseek-ai/dsh-llm-retry'
+
+- id: jobs
+  name: '@deepseek-ai/dsh-jobs-local'
+
+- id: invariants
+  name: '@deepseek-ai/dsh-invariants'
+
+- id: session-invariant
+  name: '@deepseek-ai/dsh-session/invariant'
+
+- id: agent-invariant
+  name: '@deepseek-ai/dsh-agent/invariant'
+
+- id: scope-invariant
+  name: '@deepseek-ai/dsh-scope/invariant'
+
+- id: agent-loop-invariant
+  name: '@deepseek-ai/dsh-agent-loop/invariant'
+
+# The agent-preset roster (issue #8): each session composes its model-facing
+# world through the roster's scope-layered mounts. `default` is required by
+# the rc.2 schema; the shipped and user roots join by default.
+- id: agent-presets
+  name: '@deepseek-ai/dsh-agent-presets'
+  config:
+    default: standard
+
+# Workspace instructions (AGENTS.md/CLAUDE.md injection) at the standard 64KB cap.
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+# Skills: the registry, the filesystem provider (SKILL.md catalogs under
+# ~/.dsh, ~/.agents and project roots) and the model-facing catalog/load tools.
+- id: skill
+  name: '@deepseek-ai/dsh-skill'
+
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+
+- id: skill-badge
+  name: '@deepseek-ai/dsh-skill-badge'
+  disabled: true
+
+- id: tool-skill
+  name: '@deepseek-ai/dsh-tool-skill'
+
+# Persisted goal stack: the goal domain service + round driver + model-facing
+# goal tool; /goal (command-goal below) needs the service present.
+- id: goal
+  name: '@deepseek-ai/dsh-goal'
+
+- id: goal-round-driver
+  name: '@deepseek-ai/dsh-goal-round-driver'
+
+- id: tool-goal
+  name: '@deepseek-ai/dsh-tool-goal'
 
 # Human-command registry: plan-mode's /plan and command-goal's /goal register
 # here; the TUI merges them into its slash menu and dispatches through the
@@ -137,7 +220,7 @@
       complete plan through exit_plan_mode.
 
 # /goal — set or view the goal for a long-running task (needs the goal
-# domain service mounted by agent-spine's `goals` config above).
+# domain service mounted by the explicit `goal` row above).
 - id: command-goal
   name: '@deepseek-ai/dsh-command-goal'
 

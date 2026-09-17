@@ -20,7 +20,9 @@ const stdout = execFileSync(npmCommand, ['pack', '--dry-run', '--json'], {
   env: { ...process.env, npm_config_cache: npmCache },
   maxBuffer: 16 * 1024 * 1024,
 })
-const [packed] = JSON.parse(stdout)
+// npm ≤10 returns an array; npm 11+ keys the same entries by package name.
+const packedJson = JSON.parse(stdout)
+const [packed] = Array.isArray(packedJson) ? packedJson : Object.values(packedJson)
 const files = new Set(packed.files.map(file => file.path))
 
 let failed = 0

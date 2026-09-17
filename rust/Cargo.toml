@@ -1,0 +1,24 @@
+# Cargo workspace for the cute-dsh-tui Rust frontend.
+#
+# Members:
+#   cdsh-composer — standalone Unicode-aware prompt editor (no terminal deps)
+#   cdsh-bridge  — the versioned NDJSON bridge protocol + child transport
+#   cdsh-tui     — the terminal frontend binary that owns the TTY and drives a
+#                  `dsh --profile <name>` bridge child over piped stdio
+[workspace]
+resolver = "2"
+members = ["crates/cdsh-composer", "crates/cdsh-bridge", "crates/cdsh-tui"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Heluo0991/cute-dsh-tui"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[patch.crates-io]
+iocraft = { path = "vendor/iocraft" }

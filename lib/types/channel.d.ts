@@ -1,6 +1,6 @@
 import { type Agent, type AgentHandle, type AgentStatus } from '@deepseek-ai/dsh-agent';
 import type { LlmModelInfo } from '@deepseek-ai/dsh-llm';
-import { type SessionEvent } from '@deepseek-ai/dsh-session';
+import { type Session, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type { Context } from '@deepseek-ai/cordis';
 import { type LocalCommand } from './commands.js';
 import { type SessionRecord } from './sessionHistory.js';
@@ -267,6 +267,8 @@ export interface Channel {
     readonly status: AgentStatus | 'starting' | 'disposed';
     readonly sessionTitle: string;
     readonly agentId: string;
+    /** The durable session the live agent is bound to (bridge event scoping/replay). */
+    readonly session: Session;
     /** Resolved model id (from the plugin config). */
     readonly model: string;
     /** Provider route of the live agent. */
@@ -474,6 +476,11 @@ export interface Channel {
     listSubagents(): Promise<string[]>;
     /** Current non-group Cordis Loader entries, read-only. */
     listLoadedPlugins(): string[];
+    /** The producing tool's call-side render intent (dsh-tools `presentCall`),
+     *  for frontends that draw their own tool cards (the bridge frontend). */
+    presentCallView(name: string, rawArgs: string): ToolCallView | undefined;
+    /** The settled result-side render intent (dsh-tools `presentResult`). */
+    presentResultView(name: string, rawArgs: string, data: SessionEvent<'tool/result'>['data']): ToolResultView | undefined;
 }
 /** @internal */
 /** One roster entry in the `/preset` picker (see {@link Channel.listPresets}). */
@@ -523,6 +530,7 @@ export interface ChannelState {
     status: AgentStatus | 'starting' | 'disposed';
     sessionTitle: string;
     agentId: string;
+    session: Session;
     model: string;
     provider: string;
     tokens: TokenUsage;
@@ -647,6 +655,10 @@ export interface ChannelState {
     /** Subagent rows (CC's /agents). */
     listSubagents(): Promise<string[]>;
     listLoadedPlugins(): string[];
+    /** Tool-call render intent (see the public Channel type). */
+    presentCallView(name: string, rawArgs: string): ToolCallView | undefined;
+    /** Tool-result render intent (see the public Channel type). */
+    presentResultView(name: string, rawArgs: string, data: SessionEvent<'tool/result'>['data']): ToolResultView | undefined;
 }
 /**
  * Create the live channel state for one agent session: replay the durable

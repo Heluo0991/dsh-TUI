@@ -8,3 +8,8 @@ logs.txt
 
 # pnpm store materialized under the project tree during local reinstalls
 .pnpm-store/
+
+# Rust frontend build artifacts (bin/dsh-tui.js stays tracked)
+bin/cdsh-tui
+bin/cdsh-tui.exe
+rust/target/

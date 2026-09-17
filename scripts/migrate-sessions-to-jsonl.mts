@@ -11,6 +11,12 @@
  *
  *   pnpm tsx scripts/migrate-sessions-to-jsonl.mts [--from <sqlite>] [--to <root>] [--dry-run]
  *
+ * Legacy-only: `dsh-session-persistence-sqlite` was removed in DSH rc.2 and
+ * the persistence service API changed (`create`/`open`/`read`/`append`/`close`
+ * handles instead of `list`/`load`/`create`/`append`). Run this against the
+ * pre-rc.2 dependency set (e.g. a checkout of the rc.6 tree) — under rc.2
+ * both the import and every service call fail.
+ *
  * Defaults: --from $CUTE_DSH_TUI_SESSION_ROOT ?? ~/.cute-dsh-tui/sessions.sqlite
  *           --to   $DSH_HOME/sessions ?? ~/.dsh/sessions
  */

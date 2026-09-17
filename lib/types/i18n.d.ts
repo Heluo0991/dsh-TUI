@@ -751,6 +751,10 @@ declare const dict: {
         readonly zh: "继续追问…";
         readonly en: "Ask a follow-up…";
     };
+    readonly 'prompt-placeholder': {
+        readonly zh: "Ask DeepSeek to do anything";
+        readonly en: "Ask DeepSeek to do anything";
+    };
     readonly 'btw-background-started': {
         readonly zh: "BTW 已在后台启动；当前回合结束后自动打开，不会打断主对话";
         readonly en: "BTW started in the background; it will open after the current turn without interrupting the main conversation";
@@ -960,7 +964,7 @@ declare const dict: {
         readonly en: "Reasoning depth · step 2 of 2";
     };
     readonly 'logo-tip-label': {
-        readonly zh: "提示: ";
+        readonly zh: "Tip: ";
         readonly en: "Tip: ";
     };
     readonly 'permissions-root-hint': {
@@ -1075,6 +1079,10 @@ declare const dict: {
         readonly zh: "新会话不可用——未加载 agents 服务";
         readonly en: "New session unavailable — agents service not loaded";
     };
+    readonly 'model-picker-none': {
+        readonly zh: "没有可切换的模型";
+        readonly en: "No models to switch to";
+    };
     readonly 'model-switch-running': {
         readonly zh: "回合运行中无法切换模型";
         readonly en: "Cannot switch models while a turn is running";
@@ -1176,20 +1184,20 @@ declare const dict: {
         readonly en: "Compaction failed · {{error}}";
     };
     readonly 'logo-tagline': {
-        readonly zh: "探索未至之境！";
+        readonly zh: "Explore the uncharted!";
         readonly en: "Explore the uncharted!";
     };
     readonly 'logo-tip-model': {
-        readonly zh: "切换模型";
-        readonly en: "switch model";
+        readonly zh: "to switch model";
+        readonly en: "to switch model";
     };
     readonly 'logo-tip-help': {
-        readonly zh: "查看命令";
-        readonly en: "view commands";
+        readonly zh: "for commands";
+        readonly en: "for commands";
     };
     readonly 'logo-tip-tab': {
-        readonly zh: "自动补全";
-        readonly en: "autocomplete";
+        readonly zh: "to autocomplete";
+        readonly en: "to autocomplete";
     };
     readonly 'input-sent-after-turn': {
         readonly zh: "已发送，当前回合结束后处理";
@@ -1542,6 +1550,16 @@ declare const dict: {
 };
 export type I18nKey = keyof typeof dict;
 export type I18nParams = Record<string, string | number>;
+/**
+ * The full dictionary for every shipped language. The bridge frontend
+ * receives this table in its bootstrap payload so `/lang` hot-swaps are
+ * purely client-side (no dictionary round-trip per switch).
+ * @returns The `{key: {zh, en}}` table; callers must not mutate it.
+ */
+export declare function dictionary(): Record<I18nKey, {
+    zh: string;
+    en: string;
+}>;
 /** Emitted on every language switch so React screens can re-render. */
 type Listener = () => void;
 /** Subscribe to language switches (mirrors themePrefs subscription style). */

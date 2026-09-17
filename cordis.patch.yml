@@ -5,25 +5,28 @@
 #
 # A patch replaces the targeted row's whole `config`, so each row below
 # restates every key it owns (see the dsh-base patch for the shared
-# defaults). The dsh-base core rows that need no cute-dsh-tui value — tools,
-# skills, goal, plan mode, workspace context, telemetry — are inherited
-# unchanged. Sandbox and approval defaults are overridden below so the TUI
-# can offer the same permission model on every platform.
+# defaults). In rc.2 the model-facing rows (tools, skills, goal, plan mode,
+# compaction, workspace context) stay ENABLED on the host: the preset roster
+# composes each session through scope-layered mounts, so a joined agent sees
+# its preset's layer rather than these host registrations — while a
+# rosterless boot (bare `dsh --config cordis.yml`, empty roster) still gets
+# working tools from the host layer. The earlier disable list retired with
+# the rc.2 preset model; the web-app bundle patch follows the same rule.
 
 # ── surface-specific values over the dsh-base layer ─────────────────────────
 
-# The cute-dsh-tui deployment persona; CUTE_DSH_TUI_PERSONA overrides the coding-agent
-# default (the base persona is empty).
+# The cute-dsh-tui deployment persona prefix; CUTE_DSH_TUI_PERSONA overrides
+# the coding-agent default (the base persona prefix is empty). A preset's own
+# `deployment:persona-prefix` section shadows this for preset-joined agents.
 - id: system-prompt
   config:
-    persona: !!js process.env.CUTE_DSH_TUI_PERSONA ?? 'You are a coding agent.'
+    personaPrefix: !!js process.env.CUTE_DSH_TUI_PERSONA ?? 'You are a coding agent.'
 
 # The native DeepSeek adapter, pinned to the harness defaults: full thinking
 # at max effort, key and base URL from the launching environment. The base
 # entry defers both to the `llm-deepseek:` settings section; the settings
 # document still overrides these entries per request when it carries one.
-# rc.6 schema key is `apiKeyEnv` (credential-ref env var NAME, default
-# DEEPSEEK_API_KEY); the old snapshot's `apiKey` key no longer exists.
+# `apiKeyEnv` names the credential-ref env var (default DEEPSEEK_API_KEY).
 - id: llm-deepseek
   config:
     apiKeyEnv: 'DEEPSEEK_API_KEY'
@@ -38,100 +41,10 @@
   config:
     agents: []
 
-# ── agent presets (issue #8) ────────────────────────────────────────────────
-#
-# The model-facing plugin set moves INTO the agent-presets roster: every
-# session composes its tools/prompt sections from one preset directory
-# (standard/code/minimal/cordis) instead of the host rows below. The dsh CLI's
-# profile-boot sees this composition's `agent-presets` row and overlays the
-# shipped `config/agent-presets/` root onto it automatically, so the row here
-# carries no roots; `$DSH_HOME/.agent-presets` (user-authored presets) is
-# appended by the roster itself (`includeUserRoot` default). Mirroring the
-# official dsh-web-app patch: every dsh-base row a preset now owns is
-# disabled here, so a minimal agent does not leak host-layer tools (an agent's
-# registry view resolves agent → preset → global).
-
-- id: agent-instructions
-  disabled: true
-
-- id: command-compact
-  disabled: true
-
-# compaction lives in the preset's own isolate realm (standard/code/cordis
-# carry `compaction-basic` with package defaults; minimal has none). The
-# CUTE_DSH_TUI_COMPACT_RATIO/CUTE_DSH_TUI_COMPACT_RETAIN tunables retired with this host
-# row — preset compositions own their compaction config.
-- id: compaction-basic
-  disabled: true
-
-- id: plan-mode
-  disabled: true
-
-- id: skill-filesystem
-  disabled: true
-
-- id: tool-bash
-  disabled: true
-
-- id: tool-fs
-  disabled: true
-
-- id: tool-fs-search
-  disabled: true
-
-- id: tool-goal
-  disabled: true
-
-- id: tool-jobs
-  disabled: true
-
-- id: tool-pwsh
-  disabled: true
-
-- id: tool-ralph
-  disabled: true
-
-- id: tool-result-pruner
-  disabled: true
-
-- id: tool-skill
-  disabled: true
-
-- id: tool-str-replace-editor
-  disabled: true
-
-# Delegation tools (subagent spawn/fork, controls, workflows) are preset rows
-# now; the preset's `delegation` group re-adds them with package defaults, so
-# the former TUI's depth-1 cap no longer applies.
-- id: tool-subagent
-  disabled: true
-
-- id: tool-subagent-control
-  disabled: true
-
-- id: tool-subagent-fork
-  disabled: true
-
-- id: tool-subagent-list-agents
-  disabled: true
-
-- id: tool-todo
-  disabled: true
-
-- id: tool-web
-  disabled: true
-
-- id: tool-workflow
-  disabled: true
-
-- id: workflow-worker-thread
-  disabled: true
-
-# DSH rc.6 provides a Windows PowerShell sandbox through the Windows ACL
-# restricted-token runner. Keep the same safe default on every platform:
-# workspace writes are allowed, while operations that require escalation ask
-# through cute-dsh-tui's approval panel. `dsh --yolo` is the explicit full-trust
-# opt-in and disables prompts for a new session.
+# Keep the same safe default on every platform: workspace writes are allowed,
+# while operations that require escalation ask through cute-dsh-tui's
+# approval panel. `dsh --yolo` is the explicit full-trust opt-in and disables
+# prompts for a new session.
 - id: sandbox-policy
   config:
     mode: !!js "process.env.CUTE_DSH_TUI_YOLO === '1' ? 'danger-full-access' : (process.env.DSH_PERMISSION_MODE ?? 'workspace-write')"
@@ -154,23 +67,22 @@
 
 # ── cute-dsh-tui rows ────────────────────────────────────────────────────────────
 
-# The `user-interaction` service row comes from the dsh-base bundle layer
+# The `user-questions` service row comes from the dsh-base bundle layer
 # (mounted before this layer); do not insert it again — the include patch
 # semantics would create a duplicate row. cute-dsh-tui defensively creates the
 # service on its own context when no composition provides it (bare
 # `dsh --config cordis.yml` boots), then mounts the model-facing
-# ask_user_question tool and registers the questionnaire provider on
-# `ctx.userQuestions`.
+# ask_user_question tool and answers `user-questions/request` waterfalls.
 
 - insert:
     # The agent-preset roster (issue #8): `ctx.agentPresets`, the service the
     # TUI composes every session's model-facing world from. No `roots` here —
-    # the dsh CLI's profile-boot overlays its shipped `config/agent-presets/`
-    # directory (standard/code/minimal/cordis, system trust) onto this row
-    # whenever a composition carries it, and the roster itself appends the
-    # user-authored `$DSH_HOME/.agent-presets` root. A boot that never reached
-    # profile-boot (bare `dsh --config cordis.yml`) leaves the roster empty;
-    # the TUI then keeps its pre-presets behavior (see presets.ts).
+    # the package's shipped presets (standard/code/minimal/cordis, system
+    # trust) are prepended automatically (`includeShippedRoot` default), and
+    # the roster appends the user-authored `$DSH_HOME/.agent-presets` root
+    # (`includeUserRoot` default). A boot that leaves the roster empty makes
+    # `composePreset` compose nothing and the session runs on the host
+    # composition — the pre-presets behavior (see presets.ts).
     - id: agent-presets
       name: '@deepseek-ai/dsh-agent-presets'
       config:

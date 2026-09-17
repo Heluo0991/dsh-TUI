@@ -70,7 +70,7 @@ const agent = {
   id: 'a1',
   status: 'idle',
   ctx: agentCtx,
-  session: { id: 's1', seq: 0, events: [] },
+  session: { id: 's1', seq: 0, events: [], snapshotEvents() { return this.events } },
   followup() {},
   steer() {},
   inbox: { remove() {} },

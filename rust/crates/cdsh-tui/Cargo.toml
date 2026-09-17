@@ -1,0 +1,22 @@
+[package]
+name = "cdsh-tui"
+description = "Rust terminal frontend for cute-dsh-tui — owns the TTY and drives the DSH plugin over the cdsh-bridge protocol"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cdsh-tui"
+path = "src/main.rs"
+
+[dependencies]
+cdsh-bridge = { path = "../cdsh-bridge" }
+cdsh-composer = { path = "../cdsh-composer" }
+crossterm = "0.29"
+iocraft = "0.9.1"
+smol = "2"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
